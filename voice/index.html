@@ -1,0 +1,197 @@
+<!DOCTYPE html>
+<html lang="el">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex, nofollow">
+<title>Μαθαίνω τη φωνή σου</title>
+<style>
+  :root {
+    color-scheme: light dark;
+    --bg: light-dark(#eef2e6, #14180f); --ink: light-dark(#1d2415, #e9efdd); --soft: light-dark(#566048, #a3ad92);
+    --line: light-dark(#cbd3bd, #333b28); --olive: light-dark(#4c6b12, #b5d865); --on-olive: light-dark(#ffffff, #1a2108); --warn: light-dark(#a3330d, #ff9d78);
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0 auto; min-height: 100dvh; max-width: 480px; padding: 24px 20px 32px; background: var(--bg); color: var(--ink); font: 17px/1.45 system-ui, sans-serif; display: flex; flex-direction: column; gap: 20px; }
+  h1 { font-size: 20px; margin: 0; font-weight: 650; }
+  .choices { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
+  label { display: block; font-size: 15px; color: var(--soft); }
+  select { width: 100%; margin-top: 4px; padding: 12px; font: inherit; color: var(--ink); background: var(--bg); border: 1px solid var(--line); border-radius: 10px; }
+  #stage { border: 2px solid var(--line); border-radius: 14px; padding: 28px 16px; text-align: center; min-height: 230px; display: grid; align-content: center; gap: 10px; }
+  #stage.now { border-color: var(--olive); }
+  #how { color: var(--soft); min-height: 26px; }
+  #word { font-size: clamp(32px, 11vw, 50px); line-height: 1.1; font-weight: 750; letter-spacing: -0.02em; text-wrap: balance; }
+  #cue { font-weight: 650; min-height: 26px; }
+  #stage.now #cue { color: var(--olive); }
+  #level { height: 6px; border-radius: 3px; background: var(--line); overflow: hidden; }
+  #level i { display: block; height: 100%; width: 0; background: var(--olive); }
+  button { font: inherit; font-weight: 650; font-size: 19px; width: 100%; padding: 18px; border: 0; border-radius: 12px; background: var(--olive); color: var(--on-olive); cursor: pointer; }
+  button.quiet { background: none; color: var(--ink); border: 1px solid var(--line); font-size: 16px; padding: 13px; }
+  button:disabled { opacity: .45; cursor: default; }
+  button:focus-visible, select:focus-visible { outline: 3px solid var(--olive); outline-offset: 2px; }
+  #note { margin: 0; color: var(--soft); font-size: 15px; } #note.bad { color: var(--warn); }
+  ul { list-style: none; margin: 0; padding: 0; }
+  li { display: flex; align-items: center; gap: 10px; padding: 8px 0; border-top: 1px solid var(--line); font-size: 16px; }
+  li span { flex: 1; min-width: 0; } li span.bad { color: var(--warn); }
+  li button { width: auto; min-width: 44px; min-height: 44px; padding: 8px 12px; font-size: 15px; background: none; color: var(--ink); border: 1px solid var(--line); }
+  [hidden] { display: none !important; }
+</style>
+</head>
+<body>
+<h1>Μαθαίνω τη φωνή σου</h1>
+<div class="choices">
+  <label>Ποιος μιλάει<select id="who"></select></label>
+  <label>Απόσταση<select id="far"><option value="near">30 εκατοστά</option><option value="far">2 μέτρα</option></select></label>
+</div>
+<div id="stage">
+  <div id="how"></div>
+  <div id="word">Έτοιμος;</div>
+  <div id="cue" role="status">Πάτα το κουμπί και πες ό,τι γράφει.</div>
+  <div id="level"><i></i></div>
+</div>
+<button id="go">Ξεκίνα</button>
+<p id="note"></p>
+<ul id="last"></ul>
+<button id="save" class="quiet" disabled>Αποθήκευσε όλες τις ηχογραφήσεις</button>
+<button id="wipe" class="quiet" disabled>Σβήσε τες όλες</button>
+
+<script>
+// Records short clips for training the dog's ears. Everything stays in this browser until "save" is pressed.
+const RATE = 16000, CLIP_S = 2.0, BEFORE_S = 0.25;   // a clip starts a little before "now", nobody waits exactly
+const WORDS = [["name", "Μανούσο"], ["sit", "κάτσε"], ["getup", "σήκω"], ["come", "έλα"], ["walk", "περπάτα"], ["stop", "σταμάτα"],
+  ["turn", "γύρνα"], ["paw", "πόδι"], ["bark", "γάβγισε"], ["beers", "πάμε για μπύρες"]];
+const OTHER = ["καλημέρα", "τι κάνεις", "έλεγα", "κάτι", "πολύ", "παιδί", "ναι", "όχι", "μανούλα", "σήμερα", "πάντα", "γιατί", "καλά", "περίμενε", "κοίτα", "τώρα", "έλα ρε", "ποτέ", "μπύρα", "ευχαριστώ"];
+const HOW = [["normal", "κανονικά"], ["fast", "γρήγορα"], ["normal", "κανονικά"], ["quiet", "πιο σιγά"], ["fast", "πολύ γρήγορα"], ["loud", "πιο δυνατά"], ["slow", "αργά"]];
+const DEVICE = /Android|iPhone|iPad/.test(navigator.userAgent) ? "phone" : "pc";
+const $ = id => document.getElementById(id), wait = ms => new Promise(r => setTimeout(r, ms));
+let running = false, context;
+
+// ---- the clips, kept in the browser so a reload loses nothing ----
+const db = new Promise((ok, no) => {
+  const r = indexedDB.open("voice", 1);
+  r.onupgradeneeded = () => r.result.createObjectStore("clips", { keyPath: "id", autoIncrement: true });
+  r.onsuccess = () => ok(r.result); r.onerror = () => no(r.error);
+});
+async function store(mode, act) {
+  const t = (await db).transaction("clips", mode), q = act(t.objectStore("clips"));
+  return new Promise((ok, no) => { t.oncomplete = () => ok(q.result); t.onerror = t.onabort = () => no(t.error); });
+}
+
+// ---- the microphone: always listening while a round runs, clips are cut out of it ----
+let heard = new Float32Array(RATE * 6), written = 0;
+async function openMicrophone() {
+  if (context) { await context.resume(); return; }
+  const stream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: false, noiseSuppression: false, autoGainControl: true, channelCount: 1 } });
+  const c = new AudioContext({ sampleRate: RATE });
+  const code = "registerProcessor('tap',class extends AudioWorkletProcessor{process(i){if(i[0][0])this.port.postMessage(i[0][0].slice());return true}})";
+  await c.audioWorklet.addModule(URL.createObjectURL(new Blob([code], { type: "text/javascript" })));
+  const tap = new AudioWorkletNode(c, "tap");
+  tap.port.onmessage = ({ data }) => {
+    let top = 0;
+    for (const v of data) { heard[written++ % heard.length] = v; top = Math.max(top, Math.abs(v)); }
+    if (written % 1024 < data.length) $("level").firstElementChild.style.width = Math.min(100, top * 160) + "%";
+  };
+  c.createMediaStreamSource(stream).connect(tap).connect(c.destination);
+  context = c;
+}
+function cut(from) {
+  const clip = new Float32Array(RATE * CLIP_S);
+  for (let i = 0; i < clip.length; i++) clip[i] = from + i < 0 ? 0 : heard[(from + i) % heard.length];
+  return clip;
+}
+function wav(clip) {
+  const b = new DataView(new ArrayBuffer(44 + clip.length * 2)), text = (at, s) => [...s].forEach((c, i) => b.setUint8(at + i, c.charCodeAt(0)));
+  text(0, "RIFF"); b.setUint32(4, 36 + clip.length * 2, true); text(8, "WAVEfmt "); b.setUint32(16, 16, true); b.setUint16(20, 1, true); b.setUint16(22, 1, true);
+  b.setUint32(24, RATE, true); b.setUint32(28, RATE * 2, true); b.setUint16(32, 2, true); b.setUint16(34, 16, true); text(36, "data"); b.setUint32(40, clip.length * 2, true);
+  clip.forEach((v, i) => b.setInt16(44 + i * 2, Math.max(-1, Math.min(1, v)) * 32767, true));
+  return new Uint8Array(b.buffer);
+}
+function problem(clip) {
+  let top = 0, cut = 0; for (const v of clip) { top = Math.max(top, Math.abs(v)); cut += Math.abs(v) > 0.99; }
+  return top < 0.02 ? "δεν ακούστηκε" : cut > clip.length / 100 ? "πολύ δυνατά" : "";   // a few cut samples do no harm
+}
+
+// ---- one round: every word once, plus three words that are not orders and one silence ----
+async function round() {
+  const how = HOW[Math.round((await store("readonly", s => s.count())) / 14) % HOW.length];   // 14 clips are one round
+  const others = [...OTHER].sort(() => Math.random() - .5).slice(0, 3).map(w => ["other", w]);
+  const list = [...WORDS, ...others].sort(() => Math.random() - .5); list.push(["silence", "…"]);
+  $("last").replaceChildren();
+  for (let i = 0; i < list.length && running; i++) {
+    const [key, word, again] = list[i];
+    $("how").textContent = key === "silence" ? "μην πεις τίποτα" : "πες το " + how[1];
+    $("word").textContent = word; $("cue").textContent = "ετοιμάσου"; $("stage").className = "";
+    await wait(650); if (!running) break;
+    $("stage").className = "now"; $("cue").textContent = key === "silence" ? "ησυχία" : "ΤΩΡΑ";
+    const from = written - Math.round(RATE * BEFORE_S);
+    while (running && written < from + RATE * CLIP_S) await wait(20);
+    $("stage").className = ""; if (!running) break;
+    const clip = cut(from), wrong = key === "silence" ? "" : problem(clip);
+    if (wrong && !again) { list.splice(-1, 0, [key, word, true]); show(word, wrong + ", θα το ξαναπούμε"); continue; }
+    if (wrong) { show(word, wrong + ", δεν κρατήθηκε"); continue; }
+    const data = wav(clip), id = await store("readwrite", s => s.add({ key, word, how: how[0], who: $("who").value, far: $("far").value, device: DEVICE, data }));
+    show(word, "", id, data);
+  }
+}
+function show(word, wrong, id, data) {
+  const li = document.createElement("li"), name = document.createElement("span");
+  name.textContent = wrong ? `${word}: ${wrong}` : word; if (wrong) name.className = "bad";
+  li.append(name);
+  if (id) {
+    const play = document.createElement("button"), drop = document.createElement("button");
+    play.textContent = "Άκου"; drop.textContent = "Σβήσε"; play.ariaLabel = "Άκου: " + word; drop.ariaLabel = "Σβήσε: " + word;
+    play.onclick = () => new Audio(URL.createObjectURL(new Blob([data], { type: "audio/wav" }))).play();
+    drop.onclick = async () => { await store("readwrite", s => s.delete(id)); li.remove(); total(); };
+    li.append(play, drop);
+  }
+  $("last").prepend(li);
+}
+async function total() {
+  const all = await store("readonly", s => s.getAll()), people = new Set(all.map(c => c.who)).size;
+  $("note").className = ""; $("note").textContent = all.length ? `${all.length} ηχογραφήσεις, ${people} ${people === 1 ? "άτομο" : "άτομα"}. Μένουν μόνο σε αυτή τη συσκευή μέχρι να τις αποθηκεύσεις.` : "Ένας γύρος κρατάει περίπου 40 δευτερόλεπτα. Κάνε όσους θέλεις.";
+  $("save").disabled = $("wipe").disabled = running || !all.length;
+}
+
+// ---- all clips in one zip file, no compression needed ----
+const CRC = Array.from({ length: 256 }, (_, n) => { for (let k = 0; k < 8; k++) n = n & 1 ? 0xEDB88320 ^ (n >>> 1) : n >>> 1; return n >>> 0; });
+const crc = d => { let c = ~0; for (const b of d) c = CRC[(c ^ b) & 255] ^ (c >>> 8); return ~c >>> 0; };
+function zip(files) {
+  const parts = [], index = []; let at = 0;
+  for (const [name, data] of files) {
+    const n = new TextEncoder().encode(name), head = new DataView(new ArrayBuffer(30)), list = new DataView(new ArrayBuffer(46)), sum = crc(data);
+    head.setUint32(0, 0x04034b50, true); head.setUint16(4, 20, true); head.setUint32(14, sum, true); head.setUint32(18, data.length, true); head.setUint32(22, data.length, true); head.setUint16(26, n.length, true);
+    list.setUint32(0, 0x02014b50, true); list.setUint16(4, 20, true); list.setUint16(6, 20, true); list.setUint32(16, sum, true); list.setUint32(20, data.length, true); list.setUint32(24, data.length, true); list.setUint16(28, n.length, true); list.setUint32(42, at, true);
+    parts.push(head, n, data); index.push(list, n); at += 30 + n.length + data.length;
+  }
+  const size = index.reduce((s, p) => s + p.byteLength, 0), end = new DataView(new ArrayBuffer(22));
+  end.setUint32(0, 0x06054b50, true); end.setUint16(8, files.length, true); end.setUint16(10, files.length, true); end.setUint32(12, size, true); end.setUint32(16, at, true);
+  return new Blob([...parts, ...index, end], { type: "application/zip" });
+}
+$("save").onclick = async () => {
+  const all = await store("readonly", s => s.getAll());
+  const files = all.map(c => [`${c.key}/${c.key}_${c.who}_${c.device}_${c.far}_${c.how}_${String(c.id).padStart(5, "0")}.wav`, c.data]);
+  const a = document.createElement("a"); a.href = URL.createObjectURL(zip(files));
+  a.download = `voice_${DEVICE}_${new Date().toISOString().slice(0, 16).replace(/[:T]/g, "-")}.zip`; a.click();
+  $("note").textContent = `Αποθηκεύτηκαν ${files.length} στις Λήψεις. Μην τις σβήσεις εδώ πριν δεις ότι το αρχείο ανοίγει.`;
+};
+$("wipe").onclick = async () => { if (confirm("Να σβηστούν όλες; Τις αποθήκευσες πρώτα;")) { await store("readwrite", s => s.clear()); $("last").replaceChildren(); total(); } };
+
+let lock;
+$("go").onclick = async () => {
+  if (running) { running = false; return; }
+  try { await openMicrophone(); } catch (e) {
+    $("note").className = "bad"; $("note").textContent = e.name === "NotAllowedError" ? "Το μικρόφωνο είναι κλειστό για αυτή τη σελίδα. Επίτρεψέ το στον Chrome." : "Δεν βρίσκω μικρόφωνο."; return;
+  }
+  running = true; $("go").textContent = "Σταμάτα"; $("who").disabled = $("far").disabled = true; total();
+  try { lock = await navigator.wakeLock?.request("screen"); } catch { /* battery saver */ }
+  await round();
+  const finished = running; running = false; lock?.release().catch(() => {});
+  $("go").textContent = finished ? "Κι άλλος γύρος" : "Συνέχισε"; $("who").disabled = $("far").disabled = false;
+  $("how").textContent = ""; $("word").textContent = finished ? "Μπράβο!" : "Σταμάτησα"; $("cue").textContent = finished ? "Ο γύρος τελείωσε." : ""; $("stage").className = "";
+  total();
+};
+for (let i = 1; i <= 8; i++) $("who").append(new Option(i === 1 ? "Άτομο 1 (εγώ)" : "Άτομο " + i, "p" + i));
+total();
+</script>
+</body>
+</html>
