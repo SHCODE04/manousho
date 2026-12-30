@@ -91,7 +91,7 @@ const DOING = {
   LowBattery: "Tired, charge him", Asleep: "Asleep. Hold a hand in front of his eyes",
 };
 const UNDERSTOOD = {
-  None: "not for him", Name: "his name", GetUp: "get up", Beers: "beers!",
+  None: "no name heard", Name: "only his name", GetUp: "get up", Beers: "beers!",
 };
 const PHRASES = {
   "el-GR": ["Μανούσο, κάτσε", "Μανούσο, σήκω", "Μανούσο, έλα", "Μανούσο, περπάτα", "Μανούσο, σταμάτα",
@@ -100,10 +100,16 @@ const PHRASES = {
             "Manousho, turn", "Manousho, paw", "Manousho, bark", "Manousho, let's go for beers"],
 };
 
+// The same order as PHRASES. What he understood is shown as the clean sentence, not as Chrome wrote it.
+const WORDS = ["Sit", "GetUp", "Come", "Walk", "Stop", "Turn", "Paw", "Bark", "Beers"];
+// Chrome sometimes hears rude words that nobody said. They are never shown. Starts of words, without accents.
+const RUDE = ["γαμ", "μαλακ", "πουτσ", "πουταν", "μουν", "σκατ", "κωλ", "καριολ", "αρχιδ", "πουστ", "fuck", "shit", "bitch", "dick", "cunt", "asshole"];
+
 const $ = id => document.getElementById(id);
 const Speech = window.SpeechRecognition || window.webkitSpeechRecognition;
 let device, ears, recognition, restartTimer;
 let waiting = [];   // sentences he hasn't answered yet, oldest first
+let sentence = 0;    // number of the sentence being spoken
 let listening = false, running = false, micBlocked = false, reconnecting = false;
 
 const language = () => document.querySelector("input[name=lang]:checked").value;
@@ -131,10 +137,14 @@ function pack(guesses) {
   return out;
 }
 
+function clean(text) {
+  return text.trim().split(/\s+/).map(w => RUDE.some(r => plain(w).startsWith(r)) ? "•••" : w).join(" ");
+}
+
 function addToLog(text) {
   const li = document.createElement("li");
   const said = document.createElement("span"), result = document.createElement("span");
-  said.textContent = text;
+  said.textContent = clean(text);
   result.textContent = "…";
   li.append(said, result);
   $("log").prepend(li);
@@ -144,9 +154,24 @@ function addToLog(text) {
 }
 
 let sending = Promise.resolve();
-function sendToDog(guesses) {
-  const message = pack(guesses);
-  if (!message) return;
+let early = null;                        // newest unfinished sentence that still has to go out
+function sendEarly(id, guesses) {        // he may act on it at once. Only the newest one counts
+  const text = pack(guesses);
+  if (!text) return;
+  const queued = early !== null;
+  early = `#${id}? ${text}`;
+  if (queued) return;
+  sending = sending.then(async () => {
+    const message = early;
+    early = null;
+    if (message && ears) await ears.writeValueWithResponse(new TextEncoder().encode(message));
+  }).catch(() => {});
+}
+function sendToDog(id, guesses) {        // the finished sentence: he answers this one
+  const text = pack(guesses);
+  if (!text) return;
+  early = null;
+  const message = `#${id} ${text}`;
   const item = addToLog(guesses[0].trim());
   sending = sending.then(async () => {
     if (!ears) throw new Error("not connected");
@@ -161,9 +186,11 @@ function sendToDog(guesses) {
 function fromDog(event) {
   const [kind, value] = new TextDecoder().decode(event.target.value).split(":");
   if (kind === "state") $("dog").textContent = DOING[value] || value;
+  if (kind === "early") { understood = true; ear(PHRASES[language()][WORDS.indexOf(value)] || "Understood", "on"); finishSoon(); }
   if (kind === "word" && waiting.length) {   // he answers in the order he was told
     const item = waiting.shift();
     item.lastChild.textContent = UNDERSTOOD[value] || value.toLowerCase();
+    if (WORDS.includes(value)) item.firstChild.textContent = PHRASES[language()][WORDS.indexOf(value)];
     item.classList.toggle("obeyed", value !== "None");
   }
 }
@@ -209,17 +236,36 @@ function restartIn(ms) {
   restartTimer = setTimeout(startListening, ms);
 }
 
+// He has understood. When nothing new is said for half a second, end the sentence, so the next one can start.
+let understood = false, finishTimer;
+function finishSoon() {
+  clearTimeout(finishTimer);
+  finishTimer = setTimeout(() => { if (running && understood) recognition.stop(); }, 500);
+}
+
 function startListening() {
   if (running || !listening || micBlocked || document.hidden) return;
   recognition = new Speech();
   recognition.lang = language();
   recognition.maxAlternatives = 4;
-  let wait = 200;
+  recognition.interimResults = true;     // words while they are still being spoken
+  const mine = recognition, id = sentence = sentence % 1000 + 1;
+  let wait = 50, last = "", open = null;  // open = heard, but not finished yet
+  understood = false;
   recognition.onstart = nowListening;
   recognition.onresult = e => {
-    for (let i = e.resultIndex; i < e.results.length; i++) {
-      if (e.results[i].isFinal) sendToDog(Array.from(e.results[i], g => g.transcript));
+    const guesses = Array.from(e.results[e.results.length - 1], g => g.transcript);
+    if (e.results.length > 1) {           // Chrome cut the sentence in parts: put them together
+      const before = Array.from(e.results).slice(0, -1).map(r => r[0].transcript).join(" ");
+      for (let i = 0; i < guesses.length; i++) guesses[i] = before + " " + guesses[i];
     }
+    if (e.results[e.results.length - 1].isFinal) { open = null; sendToDog(id, guesses); return; }
+    open = guesses;
+    if (plain(guesses[0]) === last) return;
+    last = plain(guesses[0]);
+    if (!understood) ear("Hearing you…", "on");
+    else finishSoon();
+    sendEarly(id, guesses);
   };
   recognition.onerror = e => {
     if (e.error === "not-allowed" || e.error === "service-not-allowed") {
@@ -231,7 +277,14 @@ function startListening() {
     }
   };
   // Chrome stops after every sentence, so start again.
-  recognition.onend = () => { running = false; restartIn(wait); };
+  recognition.onend = () => {
+    if (mine !== recognition) return;
+    clearTimeout(finishTimer);
+    if (open) sendToDog(id, open);        // Chrome gave up before the end: what it heard still counts
+    open = null;
+    running = false;
+    restartIn(wait);
+  };
   try { recognition.start(); running = true; } catch { restartIn(1000); }
 }
 
