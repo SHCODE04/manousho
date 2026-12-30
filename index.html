@@ -1,0 +1,281 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex, nofollow">
+<title>Manousho</title>
+<style>
+  :root {
+    color-scheme: light dark;
+    --bg: light-dark(#eef2e6, #14180f);
+    --ink: light-dark(#1d2415, #e9efdd);
+    --soft: light-dark(#566048, #a3ad92);
+    --line: light-dark(#cbd3bd, #333b28);
+    --olive: light-dark(#4c6b12, #b5d865);
+    --on-olive: light-dark(#ffffff, #1a2108);
+    --warn: light-dark(#a3330d, #ff9d78);
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0; min-height: 100dvh; padding: 24px 20px 32px;
+    background: var(--bg); color: var(--ink);
+    font: 17px/1.45 system-ui, sans-serif;
+    display: flex; flex-direction: column; gap: 24px;
+    max-width: 480px; margin-inline: auto;
+  }
+  h1 { font-size: 20px; margin: 0; font-weight: 650; }
+  header { display: flex; justify-content: space-between; align-items: center; gap: 12px; }
+  fieldset { border: 1px solid var(--line); border-radius: 10px; padding: 3px; margin: 0; display: flex; }
+  fieldset label { padding: 9px 13px; border-radius: 7px; font-size: 15px; cursor: pointer; }
+  fieldset input { position: absolute; opacity: 0; }
+  fieldset label:has(input:checked) { background: var(--olive); color: var(--on-olive); }
+  fieldset label:has(input:focus-visible), button:focus-visible { outline: 3px solid var(--olive); outline-offset: 2px; }
+  #dog { font-size: clamp(38px, 13vw, 60px); line-height: 1.05; font-weight: 750; letter-spacing: -0.02em; margin: 0; text-wrap: balance; }
+  #ear { display: flex; align-items: center; gap: 10px; color: var(--soft); margin: 12px 0 0; min-height: 26px; }
+  #ear::before { content: ""; width: 12px; height: 12px; border-radius: 50%; background: var(--line); flex: none; }
+  #ear.on::before { background: var(--olive); animation: pulse 1.4s ease-in-out infinite; }
+  #ear.bad { color: var(--warn); }
+  #ear.bad::before { background: var(--warn); }
+  @keyframes pulse { 50% { transform: scale(.55); } }
+  @media (prefers-reduced-motion: reduce) { #ear.on::before { animation: none; } }
+  button {
+    font: inherit; font-weight: 650; font-size: 19px; width: 100%; padding: 18px;
+    border: 0; border-radius: 12px; background: var(--olive); color: var(--on-olive); cursor: pointer;
+  }
+  [hidden] { display: none !important; }
+  h2 { font-size: 15px; font-weight: 600; color: var(--soft); margin: 0 0 8px; }
+  ul { list-style: none; margin: 0; padding: 0; }
+  #log li { padding: 10px 0; border-top: 1px solid var(--line); display: flex; justify-content: space-between; gap: 16px; }
+  #log span:first-child { min-width: 0; overflow-wrap: anywhere; }
+  #log span:last-child { color: var(--soft); text-align: right; flex: none; }
+  #log li.obeyed span:last-child { color: var(--olive); font-weight: 600; }
+  #say li { display: inline-block; margin: 0 14px 6px 0; }
+</style>
+</head>
+<body>
+<header>
+  <h1>Manousho</h1>
+  <fieldset aria-label="Language you speak to him in">
+    <label><input type="radio" name="lang" value="el-GR" checked>Ελληνικά</label>
+    <label><input type="radio" name="lang" value="en-US">English</label>
+  </fieldset>
+</header>
+
+<main>
+  <p id="dog" aria-live="polite">Not connected</p>
+  <p id="ear" role="status">Turn him on, then connect.</p>
+</main>
+
+<button id="connect">Connect and listen</button>
+
+<section id="heard" hidden>
+  <h2>What the phone heard</h2>
+  <ul id="log"></ul>
+</section>
+
+<section>
+  <h2>Say his name first</h2>
+  <ul id="say"></ul>
+</section>
+
+<script>
+// The phone is only his ears: it sends the words it hears, and the dog decides.
+const SERVICE = "7a1d0001-3c5e-4b8a-9f42-6d616e6f7573";
+const EARS = "7a1d0002-3c5e-4b8a-9f42-6d616e6f7573";
+const STATUS = "7a1d0003-3c5e-4b8a-9f42-6d616e6f7573";
+
+const DOING = {
+  Idle: "Standing", Walk: "Walking", Come: "Coming to you",
+  Turn: "Turning", Sit: "Sitting", Paw: "Giving paw", Fallen: "Fallen, help him up",
+  LowBattery: "Tired, charge him", Asleep: "Asleep. Hold a hand in front of his eyes",
+};
+const UNDERSTOOD = {
+  None: "not for him", Name: "his name", GetUp: "get up", Beers: "beers!",
+};
+const PHRASES = {
+  "el-GR": ["Μανούσο, κάτσε", "Μανούσο, σήκω", "Μανούσο, έλα", "Μανούσο, περπάτα", "Μανούσο, σταμάτα",
+            "Μανούσο, γύρνα", "Μανούσο, πόδι", "Μανούσο, γάβγισε", "Μανούσο, πάμε για μπύρες"],
+  "en-US": ["Manousho, sit", "Manousho, get up", "Manousho, come", "Manousho, walk", "Manousho, stop",
+            "Manousho, turn", "Manousho, paw", "Manousho, bark", "Manousho, let's go for beers"],
+};
+
+const $ = id => document.getElementById(id);
+const Speech = window.SpeechRecognition || window.webkitSpeechRecognition;
+let device, ears, recognition, restartTimer;
+let waiting = [];   // sentences he hasn't answered yet, oldest first
+let listening = false, running = false, micBlocked = false, reconnecting = false;
+
+const language = () => document.querySelector("input[name=lang]:checked").value;
+function ear(text, kind = "") { $("ear").textContent = text; $("ear").className = kind; }
+function showPhrases() {
+  $("say").replaceChildren(...PHRASES[language()].map(t => Object.assign(document.createElement("li"), { textContent: t })));
+}
+
+// Lower case, no accents, no punctuation: the form brain.h expects.
+function plain(text) {
+  return text.toLowerCase().normalize("NFD").replace(/\p{M}/gu, "")
+    .replace(/[^\p{L}\p{N}]+/gu, " ").trim();
+}
+
+// Best guesses, one per line, small enough for one Bluetooth message.
+function pack(guesses) {
+  const size = s => new TextEncoder().encode(s).length;
+  const lines = [...new Set(guesses.map(g => plain(g).slice(-80)).filter(Boolean))];
+  let out = "";
+  for (const line of lines) {
+    const next = out ? out + "\n" + line : line;
+    if (size(next) > 240) break;
+    out = next;
+  }
+  return out;
+}
+
+function addToLog(text) {
+  const li = document.createElement("li");
+  const said = document.createElement("span"), result = document.createElement("span");
+  said.textContent = text;
+  result.textContent = "…";
+  li.append(said, result);
+  $("log").prepend(li);
+  while ($("log").children.length > 6) $("log").lastChild.remove();
+  $("heard").hidden = false;
+  return li;
+}
+
+let sending = Promise.resolve();
+function sendToDog(guesses) {
+  const message = pack(guesses);
+  if (!message) return;
+  const item = addToLog(guesses[0].trim());
+  sending = sending.then(async () => {
+    if (!ears) throw new Error("not connected");
+    waiting.push(item);
+    await ears.writeValueWithResponse(new TextEncoder().encode(message));
+  }).catch(() => {
+    waiting = waiting.filter(w => w !== item);
+    item.lastChild.textContent = "didn't reach him";
+  });
+}
+
+function fromDog(event) {
+  const [kind, value] = new TextDecoder().decode(event.target.value).split(":");
+  if (kind === "state") $("dog").textContent = DOING[value] || value;
+  if (kind === "word" && waiting.length) {   // he answers in the order he was told
+    const item = waiting.shift();
+    item.lastChild.textContent = UNDERSTOOD[value] || value.toLowerCase();
+    item.classList.toggle("obeyed", value !== "None");
+  }
+}
+
+async function link() {
+  const server = await device.gatt.connect();
+  const service = await server.getPrimaryService(SERVICE);
+  waiting = [];
+  ears = await service.getCharacteristic(EARS);   // talking to him matters most
+  try {
+    const status = await service.getCharacteristic(STATUS);
+    status.addEventListener("characteristicvaluechanged", fromDog);
+    await status.startNotifications();
+    await status.readValue();
+  } catch {
+    $("dog").textContent = "Connected";           // he hears you, but can't answer
+  }
+}
+
+async function lost() {
+  ears = null;
+  for (const item of waiting) item.lastChild.textContent = "lost him";
+  waiting = [];
+  if (reconnecting) return;
+  reconnecting = true;
+  $("dog").textContent = "Lost him";
+  for (;;) {
+    ear("Reconnecting. Is he on and close by?", "bad");
+    await new Promise(r => setTimeout(r, 1500));
+    try { await link(); break; } catch { /* keep trying */ }
+  }
+  reconnecting = false;
+  nowListening();
+}
+
+function nowListening() {
+  if (micBlocked) return;
+  if (ears) ear("Listening", "on");
+}
+
+function restartIn(ms) {
+  clearTimeout(restartTimer);
+  restartTimer = setTimeout(startListening, ms);
+}
+
+function startListening() {
+  if (running || !listening || micBlocked || document.hidden) return;
+  recognition = new Speech();
+  recognition.lang = language();
+  recognition.maxAlternatives = 4;
+  let wait = 200;
+  recognition.onstart = nowListening;
+  recognition.onresult = e => {
+    for (let i = e.resultIndex; i < e.results.length; i++) {
+      if (e.results[i].isFinal) sendToDog(Array.from(e.results[i], g => g.transcript));
+    }
+  };
+  recognition.onerror = e => {
+    if (e.error === "not-allowed" || e.error === "service-not-allowed") {
+      micBlocked = true;
+      ear("The microphone is blocked. Allow it for this page in Chrome, then reload.", "bad");
+    } else if (e.error === "network") {
+      wait = 2000;
+      ear("No internet, so the phone can't understand words.", "bad");
+    }
+  };
+  // Chrome stops after every sentence, so start again.
+  recognition.onend = () => { running = false; restartIn(wait); };
+  try { recognition.start(); running = true; } catch { restartIn(1000); }
+}
+
+let wakeLock;
+async function keepScreenOn() {
+  try { wakeLock = await navigator.wakeLock.request("screen"); } catch { /* battery saver */ }
+}
+
+$("connect").addEventListener("click", async () => {
+  $("connect").disabled = true;
+  try {
+    ear("Pick Manousho in the list.");
+    device = await navigator.bluetooth.requestDevice({ filters: [{ services: [SERVICE] }] });
+    ear("Connecting…");
+    await link();
+    device.addEventListener("gattserverdisconnected", lost);
+    $("connect").hidden = true;
+    listening = true;
+    keepScreenOn();
+    startListening();
+  } catch (e) {
+    ear(e.name === "NotFoundError" ? "No dog picked. Turn him on and try again."
+                                   : "Couldn't connect. Bring the phone closer and try again.", "bad");
+  } finally {
+    $("connect").disabled = false;
+  }
+});
+
+document.querySelectorAll("input[name=lang]").forEach(r => r.addEventListener("change", () => {
+  showPhrases();
+  if (running) recognition.abort();  // restarts in the new language
+}));
+
+document.addEventListener("visibilitychange", () => {
+  if (!listening || document.hidden) return;
+  keepScreenOn();
+  restartIn(200);
+});
+
+showPhrases();
+if (!navigator.bluetooth || !Speech) {
+  $("connect").hidden = true;
+  ear("This page needs Chrome on Android, or Chrome or Edge on a laptop.", "bad");
+}
+</script>
+</body>
+</html>
